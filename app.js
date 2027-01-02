@@ -128,6 +128,8 @@ function pools() {
   if (_main && _mainKey === key) return _main;
   const main = [];
   for (let lv = S.w.start; lv <= 4; lv++) (lv === 1 ? (WB.byLevel[1] || []) : mixed(lv)).forEach(e => main.push(e));
+  /* words.js ஏற்றப்படாவிட்டால் (எ.கா. GitHub-ல் upload ஆகவில்லை), நிலை 1 வார்த்தைகளிலிருந்து தொடரும் */
+  if (!main.length && S.w.start > 1) (WB.byLevel[1] || []).forEach(e => main.push(e));
   const packs = WB_PACKS.filter(p => S.w.packs[p]).map(p => mixed(p));
   const pack = [];
   for (let i = 0, more = true; more; i++) { more = false; packs.forEach(a => { if (i < a.length) { pack.push(a[i]); more = true; } }); }
@@ -151,6 +153,8 @@ function upcoming(count, used) {
   }
   return out;
 }
+/* words.js ஏற்றப்பட்டதா: நிலை 2, 3, 4 எதிலும் வார்த்தை இல்லை என்றால் இல்லை */
+function wordFilesMissing() { return ![2, 3, 4].some(lv => (WB.byLevel[lv] || []).length); }
 function activeNew(d) { return (d.nw || []).filter(k => !S.w.known[k]); }
 function ensureNew(n) {
   if (n !== S.day || isDone(n)) return;
@@ -188,7 +192,8 @@ const doneDays = () => new Set(Object.values(S.done).concat(Object.keys(S.doneAt
 function engParts(n) {
   const d = S.days[n] || {};
   const nw = d.nw || [];
-  const words = nw.length > 0 && nw.every(k => S.w.cards[k] || S.w.known[k]);
+  /* கொடுக்க எந்த வார்த்தையும் இல்லையென்றால் (சொல் வங்கி முடிந்தது / ஏற்றப்படவில்லை) இந்தப் பகுதி நாளைத் தடுக்காது */
+  const words = nw.length > 0 ? nw.every(k => S.w.cards[k] || S.w.known[k]) : (n === S.day && upcoming(1).length === 0);
   const rev = n === S.day ? reviewDone() : true;
   return { words, prac: !!d.eng, rev, all: words && !!d.eng && rev };
 }
@@ -201,7 +206,7 @@ const pday = today;
 /* ஒரு நாளின் பகுதிகள் முடிந்ததா (மீள்பார்வை: அந்தத் தேதியில் நிலுவை இல்லை அல்லது வரம்பை எட்டியது) */
 function doneOnDate(n, date) {
   const d = S.days[n] || {}, nw = d.nw || [];
-  const words = nw.length > 0 && nw.every(k => S.w.cards[k] || S.w.known[k]);
+  const words = nw.length > 0 ? nw.every(k => S.w.cards[k] || S.w.known[k]) : true;
   const rev = (S.w.rev[date] || 0) >= REV_CAP || !Object.keys(S.w.cards).some(k => { const c = S.w.cards[k]; return c.due <= date && c.a !== date; });
   return !!d.med && !!d.body && !!d.ml && !!d.eng && words && rev;
 }
@@ -534,6 +539,7 @@ function renderToday() {
         </span>
       </div>`; }).join("")}
       ${nw.length === 0 ? `<p class="muted">சொல் வங்கியில் புதிய வார்த்தைகள் இல்லை. "சொற்கள்" பகுதியில் உங்கள் சொந்த வார்த்தைகளைச் சேருங்கள்.</p>` : ""}
+      ${wordFilesMissing() ? `<p class="small warnline">⚠ சொல் வங்கிக் கோப்பு (<b>words.js</b>) ஏற்றப்படவில்லை. அதனால் 10,055 வார்த்தைகளுக்குப் பதில் அடிப்படை வார்த்தைகள் மட்டும் வருகின்றன. GitHub-ல் <b>words.js</b> கோப்பை upload செய்யுங்கள்.</p>` : ""}
     </div>
     ${nw.some(k => S.w.known[k]) ? `<p class="small muted">ஏற்கனவே தெரிந்தவை: ${nw.filter(k => S.w.known[k]).map(k => esc(entry(k).w)).join(", ")}</p>` : ""}
     <h3 class="sub">இன்றைய பயிற்சி (5–10 நிமிடம்)</h3>
@@ -1327,7 +1333,7 @@ function pdfEditBox(p) {
 }
 
 /* ---------- PDF viewer (PDF.js) ---------- */
-const PDFJS_BASE = new URL("vendor/pdfjs/", document.baseURI).href;   // pdfjs-dist 4.10.38 legacy build, app-க்குள்ளேயே
+const PDFJS_BASE = new URL("./", document.baseURI).href;   // pdfjs-dist 4.10.38 legacy build, app-க்குள்ளேயே
 let pdfjsP = null;
 function pdfjs() {
   if (!pdfjsP) pdfjsP = import(PDFJS_BASE + "pdf.min.mjs").then(m => { m.GlobalWorkerOptions.workerSrc = PDFJS_BASE + "pdf.worker.min.mjs"; return m; });
@@ -1499,7 +1505,7 @@ function showLock() {
   locked = true;
   const ov = document.createElement("div");
   ov.id = "lockov"; ov.className = "lockov"; ov.setAttribute("role", "dialog"); ov.setAttribute("aria-label", "App பூட்டு");
-  ov.innerHTML = `<img src="icons/icon-192.png" alt="" width="72" height="72">
+  ov.innerHTML = `<img src="icon-192.png" alt="" width="72" height="72">
     <h2>முயற்சி</h2><p class="muted">தொடர PIN-ஐ உள்ளிடுங்கள்</p>
     <input type="password" id="pinin" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" aria-label="PIN">
     <p class="small warnline" id="pinmsg" aria-live="polite"></p>
