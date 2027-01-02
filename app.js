@@ -12,7 +12,12 @@ const $app = document.getElementById("app");
 /* ---------- helpers ---------- */
 const pad = n => String(n).padStart(2, "0");
 const ymd = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
-const today = () => ymd(new Date());
+/* பயிற்சி நாள் அதிகாலை 3 மணிக்கு மாறும். நள்ளிரவுக்குப் பிறகு செய்வதும் அன்றைய நாளாகவே கணக்கு.
+   நாள் முடிவு, 🔥 தொடர், பிஸியான நாள், மீள்பார்வை, இரவு வழக்கம்: எல்லாம் இதையே பயன்படுத்தும். */
+const DAY_CUT_H = 3;
+const today = () => ymd(new Date(Date.now() - DAY_CUT_H * 3600e3));
+/* நாட்காட்டித் தேதி (வழக்கு விசாரணைத் தேதிகளுக்கு மட்டும்) */
+const calToday = () => ymd(new Date());
 const addDays = (s, k) => { const d = new Date(s + "T00:00:00"); d.setDate(d.getDate() + k); return ymd(d); };
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const weekOf = n => Math.floor((n - 1) / 7);
@@ -39,7 +44,7 @@ function blank() {
   return { v: 2, created: today(), day: 1, dayDate: today(), days: {}, done: {}, nights: {}, law: {}, lawNotes: {},
     lastBackup: null, name: "", w: blankW(), sleep: {}, sleepGoal: { bed: "23:00", wake: "06:30" },
     busy: {}, busyDay: null, lawQuiz: {}, rem: JSON.parse(JSON.stringify(REM_DEFAULT)), ui: Object.assign({}, UI_DEFAULT),
-    mood: {}, fears: [], focus: {}, lock: null, cases: [] };
+    mood: {}, fears: [], focus: {}, lock: null, cases: [], act: {}, finished: null, doneAt: {} };
 }
 /* பழைய (v1) தரவை v2 ஆக மாற்றுதல் */
 function migrate(s) {
@@ -178,7 +183,8 @@ function grade(k, ok) {
 function dictLink(w) { return "https://www.google.com/search?q=" + encodeURIComponent('"' + w + '" meaning example sentences'); }
 
 /* ---------- நாள் நிலை ---------- */
-const doneDays = () => new Set(Object.values(S.done));
+/* S.done: தேதி → பயிற்சி நாள். S.doneAt: பயிற்சி நாள் → தேதி (ஒரே தேதியில் இரண்டு நாள் முடித்தாலும் பதிவாக) */
+const doneDays = () => new Set(Object.values(S.done).concat(Object.keys(S.doneAt || {}).map(Number)));
 function engParts(n) {
   const d = S.days[n] || {};
   const nw = d.nw || [];
@@ -191,21 +197,80 @@ function parts(n) {
   return { med: !!d.med, body: !!d.body, eng: engParts(n).all, ml: !!d.ml };
 }
 function isDone(n) { if (doneDays().has(n)) return true; const p = parts(n); return p.med && p.body && p.eng && p.ml; }
+const pday = today;
+/* ஒரு நாளின் பகுதிகள் முடிந்ததா (மீள்பார்வை: அந்தத் தேதியில் நிலுவை இல்லை அல்லது வரம்பை எட்டியது) */
+function doneOnDate(n, date) {
+  const d = S.days[n] || {}, nw = d.nw || [];
+  const words = nw.length > 0 && nw.every(k => S.w.cards[k] || S.w.known[k]);
+  const rev = (S.w.rev[date] || 0) >= REV_CAP || !Object.keys(S.w.cards).some(k => { const c = S.w.cards[k]; return c.due <= date && c.a !== date; });
+  return !!d.med && !!d.body && !!d.ml && !!d.eng && words && rev;
+}
 function rollover() {
-  const t = today();
+  const t = pday();
   if (S.dayDate !== t) {
-    if (doneDays().has(S.day)) S.day++;
+    /* முடிந்ததாகப் பதிவாகாவிட்டாலும், எல்லாப் பகுதிகளும் முடிந்திருந்தால் அடுத்த நாளைத் திற */
+    if (!doneDays().has(S.day) && S.dayDate && doneOnDate(S.day, S.dayDate) && !S.done[S.dayDate]) S.done[S.dayDate] = S.day;
+    if (doneDays().has(S.day) || (S.dayDate && doneOnDate(S.day, S.dayDate))) S.day++;
     S.dayDate = t;
     save();
+    return true;
   }
+  return false;
 }
 function markIfDone(n) {
   if (doneDays().has(n)) return false;
   const p = parts(n);
-  if (p.med && p.body && p.eng && p.ml) { S.done[today()] = n; save(); return true; }
+  if (p.med && p.body && p.eng && p.ml) { const k = pday(); if (S.done[k] == null) S.done[k] = n; S.doneAt = S.doneAt || {}; S.doneAt[n] = k; save(); return true; }
   return false;
 }
-function celebrate() { if (markIfDone(viewDay)) toast("இன்றைய பயிற்சி முழுதும் முடிந்தது! 🎉"); else checkBusy(); }
+/* இன்றே முடிந்த நாளில் ஒரு ✔-ஐ எடுத்தால், நாள் மீண்டும் "முடிக்கவில்லை" ஆகும் (முந்தைய நாட்கள் மாறாது) */
+function unmarkIfUndone(n) {
+  const k = today();
+  const at = (S.doneAt || {})[n];
+  if (n !== S.day || (S.done[k] !== n && at !== k)) return false;
+  const p = parts(n);
+  if (p.med && p.body && p.eng && p.ml) return false;
+  if (S.done[k] === n) delete S.done[k];
+  if (at === k) delete S.doneAt[n];
+  if (n === PROGRAM && S.finished && S.finished.date === k) S.finished = null;
+  save(); return true;
+}
+/* ஒவ்வொரு தேதியின் முடிவில் பயிற்சி நாளின் நிலை (பயணக் கணக்குக்காக).
+   அன்று புதிதாக என்ன செய்தீர்கள் = அன்றைய நிலை − அதே பயிற்சி நாளின் முந்தைய தேதி நிலை */
+function logAct(n) {
+  if (n !== S.day) return;
+  const p = parts(n);
+  S.act = S.act || {};
+  S.act[today()] = { n, med: p.med, body: p.body, eng: p.eng, ml: p.ml };
+  save();
+}
+const PART_NAMES = { med: "தியானம்", body: "உடல்", eng: "English", ml: "Coding" };
+/* ஒரு தேதியில் என்ன நடந்தது: full / busy / part / none, கூடவே அன்று செய்த பகுதிகள் */
+function dateInfo(k, doneDates) {
+  if (doneDates.has(k)) return { st: "full", did: [] };
+  if (S.busy && S.busy[k] != null) return { st: "busy", did: [] };
+  const a = (S.act || {})[k], did = [];
+  if (a) {
+    const prevK = Object.keys(S.act).filter(x => x < k && S.act[x].n === a.n).sort().pop();
+    const pr = prevK ? S.act[prevK] : {};
+    ["med", "body", "eng", "ml"].forEach(x => { if (a[x] && !pr[x]) did.push(x); });
+  }
+  if (!did.includes("eng") && (S.w.rev[k] || 0) > 0) did.push("eng");
+  return { st: did.length ? "part" : "none", did };
+}
+/* 168-வது நாள் முடிந்ததும் ஒருமுறை மட்டும் பதிவு */
+function checkFinished() {
+  if (S.finished || S.day < PROGRAM || !isDone(PROGRAM)) return false;
+  const start = S.created || today();
+  S.finished = { date: today(), days: daysBetween(start, today()) + 1 };
+  save(); return true;
+}
+function celebrate() {
+  logAct(viewDay);
+  if (markIfDone(viewDay)) { if (checkFinished()) { toast("🏆 168 நாள் பயணம் முடிந்தது! " + S.finished.days + " நாட்களில்!"); location.hash = "#journey"; } else toast("இன்றைய பயிற்சி முழுதும் முடிந்தது! 🎉"); }
+  else if (unmarkIfUndone(viewDay)) toast("ஒரு பகுதி மீண்டும் திறக்கப்பட்டது. நாள் இன்னும் முடியவில்லை.");
+  else checkBusy();
+}
 /* தொடர் நாட்கள்: முழு நாள் அல்லது பிஸியான நாள் முறை முடித்த தேதிகள் */
 function streakDates() { return Object.keys(S.done).concat(Object.keys(S.busy || {})); }
 function busyThisWeek() { const from = addDays(today(), -6); return Object.keys(S.busy || {}).filter(k => k >= from).length; }
@@ -219,10 +284,10 @@ function checkBusy() {
 }
 function streak() {
   const set = new Set(streakDates());
-  let d = new Date();
-  if (!set.has(ymd(d))) d.setDate(d.getDate() - 1);
+  let d = today();
+  if (!set.has(d)) d = addDays(d, -1);
   let c = 0;
-  while (set.has(ymd(d))) { c++; d.setDate(d.getDate() - 1); }
+  while (set.has(d)) { c++; d = addDays(d, -1); }
   return c;
 }
 function bestStreak() {
@@ -307,6 +372,26 @@ function render() {
   else renderSettings();
 }
 
+/* ---------- Phone-ல் app ஆக நிறுவுதல் ---------- */
+let installEvt = null;
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; if (location.hash === "" || location.hash === "#today") render(); });
+addEventListener("appinstalled", () => { installEvt = null; toast("முயற்சி phone-ல் நிறுவப்பட்டது ✔"); render(); });
+function installBanner() {
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  if (standalone) return "";
+  try { if (localStorage.getItem("muyarchi-install-hide") === today()) return ""; } catch (e) {}
+  const ua = navigator.userAgent || "";
+  const hide = `<button class="linkbtn" data-act="installhide">இன்று வேண்டாம்</button>`;
+  if (/FBAN|FBAV|Instagram|WhatsApp|; wv\)|Line\//i.test(ua))
+    return `<div class="banner"><span>📲 இது WhatsApp / Facebook உள்ளே திறந்த பக்கம். இங்கிருந்து நிறுவ முடியாது. மேலே ⋮ அழுத்தி <b>"Open in Chrome"</b> (iPhone-ல் Safari) தேர்ந்தெடுங்கள்.</span>${hide}</div>`;
+  if (/iPhone|iPad|iPod/.test(ua))
+    return `<div class="banner"><span>📲 iPhone-ல் நிறுவ: <b>Safari</b>-ல் இந்தப் பக்கத்தைத் திறந்து, கீழே Share பொத்தான் (⬆) → <b>Add to Home Screen</b>.</span>${hide}</div>`;
+  if (installEvt)
+    return `<div class="banner"><span>📲 முயற்சியை phone-ல் app ஆக நிறுவலாம். Internet இல்லாமலும் வேலை செய்யும்.</span><button class="btn" data-act="install">App ஆக நிறுவு</button>${hide}</div>`;
+  if (/Android/i.test(ua))
+    return `<div class="banner"><span>📲 நிறுவ: <b>Chrome</b>-ல் மேல் வலது ⋮ → <b>Install app</b> அல்லது <b>Add to Home screen</b>.</span>${hide}</div>`;
+  return "";
+}
 function backupBanner() {
   const any = Object.values(S.days).some(d => d.med || d.eng || d.ml || d.body) || Object.keys(S.w.cards).length > 0 || Object.keys(S.law).length > 0 || (S.cases || []).length > 0;
   if (!any) return "";
@@ -368,6 +453,7 @@ function renderToday() {
     </div>
   </header>
   <div class="quote">${esc(q)}</div>
+  ${isCur ? installBanner() : ""}
   ${isCur ? backupBanner() : ""}
   ${!isCur ? `<div class="banner"><span>நீங்கள் நாள் ${n}-ஐப் பார்க்கிறீர்கள். இன்றைய பயிற்சி: நாள் ${S.day}.</span><button class="btn ghost" data-act="gocur">இன்றைய நாளுக்குச் செல்</button></div>` : ""}
   <div class="summary">
@@ -381,8 +467,9 @@ function renderToday() {
   if (isCur && !dayDone) h += busyBlock();
 
   if (dayDone) {
+    if (isCur) { markIfDone(n); checkFinished(); }   // முடிந்த நாள் பதிவாகாமல் போகக் கூடாது
     h += `<div class="celebrate"><h2>நாள் ${n} முடிந்தது ✔</h2>
-      <p>${n === PROGRAM ? "168 நாள், 3 நிலைகள்: முடித்துவிட்டீர்கள்! இனி தொடர் தேர்ச்சி நிலை." : "நாளை அடுத்த நாள் தானாகத் திறக்கும். இப்போது இரவு வழக்கத்தை மட்டும் செய்யுங்கள்."}</p>
+      <p>${n === PROGRAM ? "168 நாள், 3 நிலைகள்: முடித்துவிட்டீர்கள்! இனி தொடர் தேர்ச்சி நிலை." : "நாளை (அதிகாலை 3 மணிக்குப் பிறகு) அடுத்த நாள் தானாகத் திறக்கும். இப்போது இரவு வழக்கத்தை மட்டும் செய்யுங்கள்."}</p>
       ${isCur ? `<button class="btn ghost" data-act="advance">நேரம் இருக்கிறது, அடுத்த நாளை இப்போதே தொடங்கு</button>` : ""}</div>`;
   }
 
@@ -807,6 +894,70 @@ function weeklyReport() {
 }
 
 /* ---------- பயணம் tab ---------- */
+/* ---------- 168 நாள் பயணக் கணக்கு ---------- */
+function journeyStats() {
+  const doneDates = new Set(Object.keys(S.done));
+  const keys = Object.keys(S.done).concat(Object.keys(S.busy || {}), Object.keys(S.act || {})).sort();
+  let start = S.created || keys[0] || today();
+  if (keys[0] && keys[0] < start) start = keys[0];
+  const td = today(), end = S.finished ? S.finished.date : td;
+  /* ஒரே தேதியில் இரண்டு நாள் முடித்தாலும் ("அடுத்த நாளை இப்போதே தொடங்கு") இரண்டும் கணக்கில் வரும் */
+  let planDone = 0; for (let n = 1; n <= Math.min(S.day, PROGRAM); n++) if (isDone(n)) planDone++;
+  const c = { full: 0, busy: 0, part: 0, none: 0 }, days = [];
+  for (let k = start; k <= end; k = addDays(k, 1)) {
+    const info = dateInfo(k, doneDates);
+    /* இன்று இன்னும் முடியவில்லை: இன்னும் எதுவும் செய்யாவிட்டால் "தவறிய நாள்" அல்ல */
+    const open = k === td && info.st === "none" && !S.finished;
+    if (!open) c[info.st]++;
+    days.push({ k, st: open ? "today" : info.st, did: info.did });
+  }
+  const counted = days.filter(d => d.st !== "today").length;   // முடிந்த நாட்காட்டி நாட்கள்
+  const elapsed = days.length;
+  /* முன்னால் / பின்னால்: முடித்த பயிற்சி நாட்கள் − கடந்த நாட்காட்டி நாட்கள் */
+  const ahead = planDone - counted;
+  const left = PROGRAM - planDone;
+  const rate = planDone ? counted / planDone : 1;   // ஒரு பயிற்சி நாளுக்கு எத்தனை நாட்காட்டி நாள்
+  /* இன்று இன்னும் முடியவில்லை என்றால் இன்றும் ஒரு பயிற்சி நாளாகக் கணக்கு */
+  const todayOpen = !doneDates.has(td);
+  const eta = left > 0 ? addDays(td, Math.ceil(left * Math.max(rate, 1)) - (todayOpen ? 1 : 0)) : null;
+  return { start, elapsed, counted, planDone, left, c, days, ahead, eta, rate };
+}
+function journeyCard() {
+  const j = journeyStats(), f = S.finished;
+  const lbl = { full: "முழு நாள்", busy: "பிஸியான நாள்", part: "பாதி செய்தது", none: "எதுவும் செய்யவில்லை", today: "இன்று" };
+  let head = "";
+  if (f) {
+    const diff = f.days - PROGRAM;
+    head = `<div class="celebrate"><h2>🏆 168 நாள் பயணம் முடிந்தது!</h2>
+      <p><b>${esc(taDate(j.start))}</b> தொடங்கி <b>${esc(taDate(f.date))}</b> அன்று, மொத்தம் <b>${f.days} நாட்களில்</b> முடித்தீர்கள்.</p>
+      <p>${diff < 0 ? `🚀 திட்டமிட்டதை விட <b>${-diff} நாள் முன்னதாக!</b> அபாரமான உழைப்பு. நீங்கள் உங்களையே மிஞ்சிவிட்டீர்கள்.`
+        : diff === 0 ? `🎯 <b>ஒரு நாளும் தவறாமல்</b> சரியாக 168 நாட்களில்! இதுதான் உண்மையான ஒழுக்கம்.`
+        : `💪 இடையில் <b>${diff} நாட்கள்</b> தவறின. ஆனாலும் விடாமல் முடித்தீர்கள். விட்ட இடத்திலிருந்து மீண்டும் தொடங்குவதுதான் உண்மையான வெற்றி.`}</p></div>`;
+  } else if (j.planDone > 0) {
+    head = j.ahead > 0 ? `<div class="celebrate"><h2>🚀 திட்டத்தை விட ${j.ahead} நாள் முன்னால்!</h2><p>சூப்பர் வேகம். இப்படியே போனால் 168 நாளுக்கு முன்பே முடித்துவிடுவீர்கள்.</p></div>`
+      : j.ahead === 0 ? `<p class="small"><b>🎯 சரியான வேகம்:</b> ஒவ்வொரு நாளும் ஒரு பயிற்சி நாள். தொடருங்கள்!</p>`
+      : `<p class="small"><b>திட்டத்தை விட ${-j.ahead} நாள் பின்னால்.</b> பரவாயில்லை. பயிற்சி எங்கும் போகவில்லை, விட்ட இடத்திலேயே காத்திருக்கிறது.</p>`;
+  }
+  const cells = j.days.map(d => `<span class="dcell ${d.st}" title="${esc(shortDate(d.k))}: ${lbl[d.st]}${d.did.length ? " (" + d.did.map(x => PART_NAMES[x]).join(", ") + ")" : ""}">${+d.k.slice(8)}</span>`).join("");
+  const partDays = j.days.filter(d => d.st === "part").slice(-5).reverse();
+  return `<section class="card" id="journeystats">
+    <div class="card-h"><h2>📊 168 நாள் பயணக் கணக்கு</h2><span class="tagline">${j.planDone} / ${PROGRAM}</span></div>
+    ${head}
+    <div class="stats">
+      <div class="stat"><b>${j.elapsed}</b><span class="small muted">நாட்கள் ஆயின (${esc(shortDate(j.start))} முதல்)</span></div>
+      <div class="stat"><b>${j.planDone}</b><span class="small muted">பயிற்சி நாள் முடிந்தது</span></div>
+      <div class="stat"><b>${j.c.full}</b><span class="small muted">முழு நாட்கள்</span></div>
+      <div class="stat"><b>${j.c.busy}</b><span class="small muted">பிஸியான நாட்கள்</span></div>
+      <div class="stat"><b>${j.c.part}</b><span class="small muted">பாதி செய்த நாட்கள்</span></div>
+      <div class="stat"><b>${j.c.none}</b><span class="small muted">எதுவும் செய்யாத நாட்கள்</span></div>
+    </div>
+    ${!f && j.left > 0 && j.eta ? `<p class="small">இதே வேகத்தில் போனால், மீதமுள்ள <b>${j.left} பயிற்சி நாட்கள்</b> <b>${esc(taDate(j.eta))}</b> அளவில் முடியும் (மொத்தம் சுமார் ${daysBetween(j.start, j.eta) + 1} நாட்கள்).</p>` : ""}
+    <div class="dgrid" role="img" aria-label="ஒவ்வொரு நாளின் நிலை">${cells}</div>
+    <p class="small muted dlegend"><span class="dcell full"></span> முழு நாள் <span class="dcell busy"></span> பிஸியான நாள் <span class="dcell part"></span> பாதி <span class="dcell none"></span> எதுவும் இல்லை</p>
+    ${partDays.length ? `<p class="small"><b>பாதி செய்த நாட்கள்:</b> ${partDays.map(d => esc(shortDate(d.k)) + " (" + (d.did.map(x => PART_NAMES[x]).join(", ") || "—") + ")").join(" · ")}</p>` : ""}
+    <p class="small muted">பாதி செய்த பகுதிகள் வீணாகாது. அவை அந்தப் பயிற்சி நாளில் ✔ ஆகவே இருக்கும். மறுநாள் மீதமுள்ளதை மட்டும் செய்தால் போதும்.</p>
+  </section>`;
+}
 function renderJourney() {
   const dd = doneDays(), doneN = dd.size;
   const upto = Math.max(PROGRAM, Math.ceil(S.day / 7) * 7);
@@ -835,6 +986,7 @@ function renderJourney() {
   <figure class="quote kalam"><blockquote>நாம் அனைவரும் ஒரே திறமையுடன் பிறப்பதில்லை. ஆனால், நம் திறமைகளை வளர்த்துக்கொள்ள அனைவருக்கும் சம வாய்ப்பு உண்டு.</blockquote>
     <p class="en">"All of us do not have equal talent. But, all of us have an equal opportunity to develop our talents."</p>
     <figcaption>டாக்டர் ஏ.பி.ஜே. அப்துல் கலாம், அக்னிச் சிறகுகள் (Wings of Fire)</figcaption></figure>
+  ${journeyCard()}
   ${weeklyReport()}
   ${fearSection()}
   <div class="stats">
@@ -879,7 +1031,7 @@ const PDF_CATS = ["தீர்ப்பு", "சட்டம்", "என் �
 let caseOpen = null, caseEdit = false;
 const SIDES = ["வாதி", "பிரதிவாதி", "மனுதாரர்", "எதிர்மனுதாரர்", "மேல்முறையீட்டாளர்", "புகார்தாரர்", "மற்றவை"];
 function caseById(id) { return (S.cases || []).find(c => c.id === id); }
-function daysLeft(d) { return daysBetween(today(), d); }
+function daysLeft(d) { return daysBetween(calToday(), d); }
 function whenText(d) {
   const n = daysLeft(d);
   return n === 0 ? "இன்று" : n === 1 ? "நாளை" : n > 1 ? `இன்னும் ${n} நாள்` : `${-n} நாள் முன்பு`;
@@ -969,7 +1121,7 @@ function renderCase() {
 
   <section class="card law" id="hearform">
     <div class="card-h"><h2>விசாரணை பதிவு</h2><span class="tagline">${hs.length}</span></div>
-    <div class="two"><label class="f">விசாரணைத் தேதி<input type="date" id="h_date" value="${esc(today())}"></label>
+    <div class="two"><label class="f">விசாரணைத் தேதி<input type="date" id="h_date" value="${esc(calToday())}"></label>
       <label class="f">அடுத்த தேதி<input type="date" id="h_next"></label></div>
     <label class="f">என்ன நடந்தது?<textarea id="h_what" rows="3" placeholder="எ.கா. எதிர்தரப்பு counter தாக்கல் செய்ய அவகாசம் கேட்டது. ஒத்திவைப்பு."></textarea></label>
     <label class="f">அடுத்த தேதிக்குள் செய்ய வேண்டியது<input type="text" id="h_todo" placeholder="எ.கா. பட்டா நகலை வழக்கறிஞரிடம் கொடுக்க வேண்டும்"></label>
@@ -1615,7 +1767,9 @@ $app.addEventListener("click", async e => {
     case "next": if (viewDay < S.day) { viewDay++; bodyView = null; render(); scrollTo(0, 0); } break;
     case "gocur": viewDay = S.day; render(); scrollTo(0, 0); break;
     case "goto": viewDay = +el.dataset.n; location.hash = "#today"; break;
-    case "advance": S.day++; S.dayDate = today(); viewDay = S.day; bodyView = null; save(); render(); scrollTo(0, 0); break;
+    case "install": if (installEvt) { installEvt.prompt(); try { await installEvt.userChoice; } catch (er) {} installEvt = null; render(); } break;
+    case "installhide": try { localStorage.setItem("muyarchi-install-hide", today()); } catch (er) {} render(); break;
+    case "advance": S.day++; S.dayDate = pday(); viewDay = S.day; bodyView = null; save(); render(); scrollTo(0, 0); break;
     case "timer": timerOverlay(medFor(n).min, "தியானம்", "--med", m => { const d = D(n); d.med = true; d.medMin = m; save(); celebrate(); }); break;
     case "medmanual": { const d = D(n); d.med = true; d.medMin = medFor(n).min; save(); celebrate(); render(); break; }
     case "medoff": { const d = D(n); d.med = false; d.medMin = 0; save(); render(); break; }
@@ -1630,7 +1784,7 @@ $app.addEventListener("click", async e => {
     case "walktimer": timerOverlay(walkFor(n).min, "நடை", "--fit", m => { const d = D(n); d.body = "walk"; d.bodyMin = m; save(); celebrate(); }); break;
     case "worktimer": timerOverlay(25, "உடற்பயிற்சி", "--fit", m => { const d = D(n); d.body = "work"; d.bodyMin = m; save(); celebrate(); }); break;
     case "bodydone": { const d = D(n); d.body = el.dataset.v; d.bodyMin = el.dataset.v === "walk" ? walkFor(n).min : 0; save(); celebrate(); render(); break; }
-    case "bodyoff": { const d = D(n); bodyView = d.body; d.body = ""; d.bodyMin = 0; save(); render(); break; }
+    case "bodyoff": { const d = D(n); bodyView = d.body; d.body = ""; d.bodyMin = 0; save(); celebrate(); render(); break; }
     case "speak": speak(el.dataset.text); break;
     case "learn": {
       const k = el.dataset.k;
@@ -1949,9 +2103,13 @@ window.addEventListener("hashchange", () => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
+  /* முதலில் நாள் மாற்றம்; PIN பூட்டு இருந்தாலும் அடுத்த நாள் திறக்க வேண்டும் */
+  const changed = rollover(); if (changed) viewDay = S.day;
   if (S.lock && hiddenAt && Date.now() - hiddenAt > 60000) { showLock(); render(); return; }
-  if (document.visibilityState === "visible") { const before = S.day, bd = S.dayDate; rollover(); if (S.day !== before || bd !== S.dayDate) { viewDay = S.day; render(); } }
+  if (changed) render();
 });
+/* app திறந்தே இருந்தாலும், நாள் மாறியதும் அடுத்த நாளைக் காட்டு */
+setInterval(() => { if (document.visibilityState === "visible" && !locked && rollover()) { viewDay = S.day; render(); } }, 60000);
 if (canSpeak) speechSynthesis.getVoices();
 
 rollover();
